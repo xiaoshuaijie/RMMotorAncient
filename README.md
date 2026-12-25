@@ -1,68 +1,65 @@
 # RMMotorAncient
 
-RoboMaster 电机驱动模块（M2006 / M3508 / GM6020）：CAN 收发、反馈解码与 Motor 接口 / RoboMaster motor driver Module (M2006 / M3508 / GM6020) with CAN transfer, feedback decoding and the Motor interface
+RoboMaster CAN 电机驱动，支持旧版 GM6020 电压控制（0x1FF，±30000）和 M2006 / M3508 电流控制。 / RoboMaster CAN driver for legacy GM6020 voltage control (0x1FF, ±30000) and M2006 / M3508 current control.
 
 ## 1. 模块作用 / Purpose
 
-RMMotorAncient 实现 `Motor` 接口，驱动 M2006、M3508 与 GM6020 电机。构造时按型号和 `feedback_id` 确定控制帧 ID 和本电机在控制帧中的槽位，并注册该反馈 ID 的标准帧回调。反馈帧存入 LibXR 的 `LatestSnapshot`，只保留最新一帧。
+`RMMotorAncient` 实现 XRobot 的 `Motor` 接口。旧版 GM6020 仅支持电机 ID 1–4。直接传入物理 CAN 总线，驱动会把四路电压指令打包到 `0x1FF`，无需额外的 CAN 转换层。
 
-| 型号 | `feedback_id` | 控制帧 ID |
-| --- | --- | --- |
-| M2006 / M3508 | `0x201`–`0x204` | `0x200` |
-| M2006 / M3508 | `0x205`–`0x208` | `0x1FF` |
-| GM6020 | `0x205`–`0x208` | `0x1FE` |
-| GM6020 | `0x209`–`0x20B` | `0x2FE` |
+`RMMotorAncient` implements the XRobot `Motor` interface. For legacy GM6020 motors, it supports motor IDs 1–4 only. Pass the physical CAN bus directly. The driver packs up to four voltage commands into a single `0x1FF` frame.
 
-同一条 CAN 总线（按 `LibXR::CAN` 对象区分）、同一控制帧 ID 的电机共享一个 8 字节发送帧，每个电机占 2 字节。组内所有已构造的电机在本轮都写入命令后才发送这一帧，因此同组的每个电机每个周期调用一次 `Control()`（或 `Relax()` / `Disable()`）。
+### CAN 帧映射 / CAN frame mapping
 
-`Update()` 解码反馈：`position` 为编码器值 / 8192 × 2π（单圈，rad），`velocity` 单位为 rpm，`omega` 单位为 rad/s，`torque` 由反馈电流按型号力矩常数换算，`temp` 单位为 ℃；收到反馈后 `state = 1`，`abs_angle` 取 `position`。连续超过 255 次调用未收到反馈时返回 `ErrorCode::NO_RESPONSE`，否则返回 `OK`。
+| 型号 / Model | 反馈 ID / Feedback ID | 控制 ID / Control ID | 控制量 / Command | 指令范围 / Range |
+| --- | --- | --- | --- | --- |
+| GM6020 | `0x205`–`0x208` | `0x1FF` | 电压 / Voltage | ±30000 |
+| M2006 | `0x201`–`0x204` | `0x200` | 电流 / Current | ±10000 |
+| M2006 | `0x205`–`0x208` | `0x1FF` | 电流 / Current | ±10000 |
+| M3508 | `0x201`–`0x204` | `0x200` | 电流 / Current | ±16384 |
+| M3508 | `0x205`–`0x208` | `0x1FF` | 电流 / Current | ±16384 |
 
-`Control()` 处理两种模式，其余模式被忽略：
+同一条总线上，每台电机的反馈 ID 必须唯一。GM6020 和 M2006 / M3508 扩展组共用 `0x1FF`。每个槽位占两个字节，按反馈 ID 递增排列，采用大端有符号 16 位整数。例如，`0x205` 使用字节 0–1，`0x208` 使用字节 6–7。超出表中范围的型号和 ID 组合不会注册反馈或发送指令。
 
-| `MotorCmd::mode` | 行为 |
+Each motor on a bus needs a unique feedback ID. The GM6020 and the upper M2006 / M3508 group share `0x1FF`. Each slot holds a signed 16-bit big-endian value. Slots follow feedback ID order, from bytes 0–1 for `0x205` to bytes 6–7 for `0x208`. Unsupported model and ID combinations neither register a receiver nor send commands.
+
+**每个周期都要更新组内所有电机。** 使用同一个 `LibXR::CAN` 对象和同一个控制 ID 的实例共享一帧。每台电机都调用过 `Control()`、`Relax()` 或 `Disable()` 后，驱动才发送这一帧。
+
+**Update every motor in the group each cycle.** Instances with the same `LibXR::CAN` object and control ID share a frame. The driver sends it once every motor in that group has received a call to `Control()`, `Relax()` or `Disable()`.
+
+### 控制接口 / Control
+
+| `MotorCmd::mode` | 归一化输入 / Normalized input |
 | --- | --- |
-| `MODE_TORQUE` | 输出轴力矩 `torque` 除以 `reduction_ratio`，按型号力矩常数和最大电流换算为控制量 |
-| `MODE_CURRENT` | `velocity` 字段给出归一化电流 [-1, 1]，乘以满量程控制量 |
+| `MODE_TORQUE` | `torque / reduction_ratio / Kt / Imax` |
+| `MODE_CURRENT` | `velocity` |
 
-`Disable()` 与 `Relax()` 下发 0 电流；`Enable()`、`ClearError()` 与 `SaveZeroPoint()` 为空实现。`reverse = true` 时反馈的位置和转速取反，输出也取反（力矩换算基于原始电流）。反馈温度超过 75 ℃ 时输出置 0，并输出 `XR_LOG_WARN`。额外的公共接口有 `TorqueControl(torque, reduction_ratio)` 与 `GetOmega()`。
+驱动将输入限制在 `[-1, 1]`。**GM6020 在两种模式下都只输出电压**，例如 `MODE_CURRENT` 下的 `velocity = 0.5` 在正向时对应 `+15000`。力矩请求用于计算电压比例，实际力矩仍由反馈电流估算。其他模式会被忽略。
 
-型号参数：
+The driver clamps the input to `[-1, 1]`. **Both modes send voltage commands to GM6020 motors.** For example, `velocity = 0.5` in `MODE_CURRENT` produces `+15000` with `reverse = false`. A torque request determines the voltage fraction. The driver estimates actual torque from measured current. It ignores other modes.
 
-| 型号 | 力矩常数 (N·m/A) | 最大电流 (A) | 满量程控制量 |
-| --- | --- | --- | --- |
-| `MOTOR_M2006` | 0.005 | 10 | 10000 |
-| `MOTOR_M3508` | 0.0156224 | 20 | 16384 |
-| `MOTOR_GM6020` | 0.741 | 3 | 16384 |
+| 型号 / Model | 力矩常数 / Kt (N·m/A) | 电流换算基准 / Imax (A) |
+| --- | ---: | ---: |
+| M2006 | 0.005 | 10 |
+| M3508 | 0.0156224 | 20 |
+| GM6020 | 0.741 | 3 |
 
-RMMotorAncient implements the `Motor` interface and drives M2006, M3508 and GM6020 motors. At construction it determines the control frame ID and the slot of the motor in the control frame from the model and `feedback_id`, and registers a standard-frame callback for that feedback ID. Feedback frames are stored in LibXR's `LatestSnapshot`, which keeps only the latest frame.
+`Relax()` 和 `Disable()` 将本机槽位置零。反馈温度超过 75 °C 时，驱动将输出置零并记录警告。`Enable()`、`ClearError()` 和 `SaveZeroPoint()` 为空实现。另可直接调用 `TorqueControl(torque, reduction_ratio)` 和 `GetOmega()`。
 
-| Model | `feedback_id` | Control frame ID |
-| --- | --- | --- |
-| M2006 / M3508 | `0x201`–`0x204` | `0x200` |
-| M2006 / M3508 | `0x205`–`0x208` | `0x1FF` |
-| GM6020 | `0x205`–`0x208` | `0x1FE` |
-| GM6020 | `0x209`–`0x20B` | `0x2FE` |
+`Relax()` and `Disable()` write zero to the motor's slot. Above 75 °C the driver sets output to zero and logs a warning. `Enable()`, `ClearError()` and `SaveZeroPoint()` are no-ops. The driver also exposes `TorqueControl(torque, reduction_ratio)` and `GetOmega()`.
 
-Motors on the same CAN bus (distinguished by the `LibXR::CAN` object) with the same control frame ID share one 8-byte transmit frame, with 2 bytes per motor. The frame is sent once every constructed motor of the group has written a command in the current round, so each motor of a group calls `Control()` (or `Relax()` / `Disable()`) once per cycle.
+### 反馈 / Feedback
 
-`Update()` decodes the feedback: `position` is the encoder value / 8192 × 2π (single turn, rad), `velocity` is in rpm, `omega` in rad/s, `torque` is converted from the feedback current with the model torque constant, and `temp` is in ℃. After feedback arrives `state = 1`, and `abs_angle` takes `position`. After more than 255 consecutive calls without feedback it returns `ErrorCode::NO_RESPONSE`, otherwise `OK`.
+`Update()` 从 LibXR 的 `LatestSnapshot` 读取最新反馈。编码器原始读数按 `raw / 8192 × 2π` 换算为单圈角度（rad），驱动不做零点补偿。需要校准时由上层处理。连续超过 255 次更新未收到新反馈时返回 `ErrorCode::NO_RESPONSE`。
 
-`Control()` handles two modes and ignores the others:
+`Update()` reads the latest frame from LibXR's `LatestSnapshot`. It converts the encoder reading to a single-turn angle in radians using `raw / 8192 × 2π`. Apply any zero offset in the application. After more than 255 consecutive updates without fresh feedback, it returns `ErrorCode::NO_RESPONSE`.
 
-| `MotorCmd::mode` | Behavior |
+| 字段 / Field | 含义 / Meaning |
 | --- | --- |
-| `MODE_TORQUE` | The output-shaft torque `torque` is divided by `reduction_ratio` and converted to the control value with the model torque constant and maximum current |
-| `MODE_CURRENT` | The `velocity` field carries the normalized current [-1, 1], multiplied by the full-scale control value |
-
-`Disable()` and `Relax()` send 0 current; `Enable()`, `ClearError()` and `SaveZeroPoint()` are empty. With `reverse = true` the feedback position and speed are negated and the output is negated as well (the torque conversion uses the raw current). When the feedback temperature exceeds 75 ℃ the output is set to 0 and `XR_LOG_WARN` is emitted. Additional public interfaces are `TorqueControl(torque, reduction_ratio)` and `GetOmega()`.
-
-Model parameters:
-
-| Model | Torque constant (N·m/A) | Maximum current (A) | Full-scale control value |
-| --- | --- | --- | --- |
-| `MOTOR_M2006` | 0.005 | 10 | 10000 |
-| `MOTOR_M3508` | 0.0156224 | 20 | 16384 |
-| `MOTOR_GM6020` | 0.741 | 3 | 16384 |
+| `position`, `abs_angle` | 单圈角度 / Single-turn angle (rad) |
+| `velocity`, `omega` | 转速 / Speed (rpm, rad/s) |
+| `torque` | 估算力矩 / Estimated torque (N·m) |
+| `temp` | 温度 / Temperature (°C) |
+| `state` | 收到反馈后置 1 / Set to 1 after receiving feedback |
 
 ## 2. 构造接口 / Constructor
 
@@ -73,60 +70,35 @@ RMMotorAncient(LibXR::CAN& can_bus,
                                      .feedback_id = 0x201});
 ```
 
-依赖：
-
-- `can_bus`：`LibXR::CAN`，电机所在的 CAN 总线，取自 BSP 的硬件注册（`XR_REGISTER`）。
-
-配置参数（`Param`）：
-
-- `model`：电机型号，`RMMotorAncient::Model::MOTOR_M2006`、`MOTOR_M3508`、`MOTOR_GM6020` 或 `MOTOR_NONE`，默认 `MOTOR_M3508`。
-- `reverse`：是否反向，默认 `false`。
-- `feedback_id`：电机反馈帧 ID（见第 1 节），默认 `0x201`。
-
-Dependencies:
-
-- `can_bus`: the `LibXR::CAN` the motor is attached to, taken from the BSP's Registration (`XR_REGISTER`).
-
-Configuration parameters (`Param`):
-
-- `model`: motor model, `RMMotorAncient::Model::MOTOR_M2006`, `MOTOR_M3508`, `MOTOR_GM6020` or `MOTOR_NONE`, default `MOTOR_M3508`.
-- `reverse`: whether to reverse the direction, default `false`.
-- `feedback_id`: motor feedback frame ID (see section 1), default `0x201`.
+- `can_bus` 传入 BSP 注册的 CAN 总线。Pass the CAN bus registered by the BSP.
+- `model` 选择 `MOTOR_M2006`、`MOTOR_M3508` 或 `MOTOR_GM6020`。Select a model from `RMMotorAncient::Model`.
+- `reverse = true` 将输出、反馈角度和转速取反，力矩仍按原始电流换算。This reverses the output, angle and speed while preserving the raw current sign for torque estimation.
+- `feedback_id` 按第 1 节选择反馈 ID。Use the feedback ID from the table in section 1.
 
 ## 3. Topic
 
 无 / None
 
-## 4. 配置示例 / Configuration Example
+## 4. 配置示例 / Configuration example
 
-`xrobot instance add xiaoshuaijie/RMMotorAncient` 写入的实例，`can_bus` 填写为 BSP 中注册的 CAN 名称，`model` 与 `feedback_id` 按电机填写：
+在 `xrobot.yaml` 中将第一台 GM6020 接入 `can1`。其余三台使用独立实例名，反馈 ID 依次为 `0x206`、`0x207` 和 `0x208`。
 
-An instance written by `xrobot instance add xiaoshuaijie/RMMotorAncient`, with `can_bus` set to a CAN name registered by the BSP, and `model` and `feedback_id` set according to the motor:
+This `xrobot.yaml` example connects the first GM6020 to `can1`. Give the other three motors unique instance names and feedback IDs `0x206`, `0x207` and `0x208`.
 
 ```yaml
 modules:
   - module: xiaoshuaijie/RMMotorAncient
-    id: motor_pit
+    id: motor_steer_0
     args:
       - can_bus: can1
       - param:
           model: RMMotorAncient::Model::MOTOR_GM6020
           reverse: false
-          feedback_id: 0x209
+          feedback_id: 0x205
 ```
 
-## 5. 依赖与硬件 / Dependencies and Hardware
+## 5. 依赖与硬件 / Dependencies and hardware
 
-依赖：
-
-- `QDU-Robomaster/Motor`：本模块实现的电机接口。
-- LibXR。
-
-硬件：M2006、M3508 或 GM6020 电机，经 `LibXR::CAN` 连接，CAN 对象通过 `XR_REGISTER` 注册。
-
-Dependencies:
-
-- `QDU-Robomaster/Motor`: the motor interface implemented by this Module.
-- LibXR.
-
-Hardware: M2006, M3508 or GM6020 motors connected through `LibXR::CAN`, with the CAN object registered with `XR_REGISTER`.
+- `QDU-Robomaster/Motor` 提供统一电机接口。Provides the common motor interface.
+- LibXR 提供 CAN 收发和反馈快照。Provides CAN transport and feedback snapshots.
+- M2006、M3508 或旧版 GM6020 通过 BSP 注册的 CAN 总线连接。Connect the motors through a CAN bus registered with `XR_REGISTER`.

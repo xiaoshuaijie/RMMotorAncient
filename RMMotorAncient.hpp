@@ -2,7 +2,7 @@
 
 // clang-format off
 /* === MODULE MANIFEST V2 ===
-module_description: RoboMaster 电机驱动模块（M2006 / M3508 / GM6020）：CAN 收发、反馈解码与 Motor 接口 / RoboMaster motor driver Module (M2006 / M3508 / GM6020) with CAN transfer, feedback decoding and the Motor interface
+module_description: RoboMaster CAN 电机驱动，支持旧版 GM6020 电压控制（0x1FF，±30000）和 M2006 / M3508 电流控制。 / RoboMaster CAN driver for legacy GM6020 voltage control (0x1FF, ±30000) and M2006 / M3508 current control.
 depends:
 - id: QDU-Robomaster/Motor
   ref: same-or-dev
@@ -26,39 +26,9 @@ depends:
 #include "thread.hpp"
 #include "timebase.hpp"
 
-// GM6020: feedback ID 0x205-0x208 -> control ID 0x1FE, 0x209-0x20B -> control ID 0x2FE.
-// GM6020：反馈 ID 0x205-0x208 对应控制 ID 0x1FE，0x209-0x20B 对应控制 ID 0x2FE。
-#define GM6020_FB_ID_BASE (0x205)
-#define GM6020_FB_ID_EXTAND (0x209)
-#define GM6020_CTRL_ID_BASE (0x1fe)
-#define GM6020_CTRL_ID_EXTAND (0x2fe)
-
-// M3508 / M2006: feedback ID 0x201-0x204 -> control ID 0x200,
-//                feedback ID 0x205-0x208 -> control ID 0x1FF.
-// M3508 / M2006：反馈 ID 0x201-0x204 对应控制 ID 0x200，
-//                反馈 ID 0x205-0x208 对应控制 ID 0x1FF。
-#define M3508_M2006_FB_ID_BASE (0x201)
-#define M3508_M2006_FB_ID_EXTAND (0x205)
-#define M3508_M2006_CTRL_ID_BASE (0x200)
-#define M3508_M2006_CTRL_ID_EXTAND (0x1ff)
-#define M3508_M2006_ID_SETTING_ID (0x700)
-
-#define MOTOR_CTRL_ID_NUMBER (4)
-
-#define GM6020_MAX_ABS_LSB (16384)
-#define M3508_MAX_ABS_LSB (16384)
-#define M2006_MAX_ABS_LSB (10000)
-
-#define GM6020_MAX_ABS_CUR (3)
-#define M3508_MAX_ABS_CUR (20)
-#define M2006_MAX_ABS_CUR (10)
-
-#define MOTOR_ENC_RES (8192)
-#define MOTOR_CUR_RES (16384)
-
 /**
- * @brief RoboMaster 电机驱动模块（M2006 / M3508 / GM6020）。
- *        RoboMaster motor driver Module (M2006 / M3508 / GM6020).
+ * @brief 旧版 GM6020 电压控制与 M2006、M3508 电流控制。
+ *        Voltage control for legacy GM6020 and current control for M2006 and M3508.
  *
  * @details 根据型号与反馈 ID 确定控制 ID 与槽位，接收反馈 CAN 帧并解码为
  *          Motor::Feedback；同一 CAN 总线、同一控制 ID 的电机命令拼成一个 8 字节帧，
@@ -71,6 +41,10 @@ depends:
  */
 class RMMotorAncient : public Motor
 {
+  static constexpr int32_t GM6020_VOLTAGE_LIMIT = 30000;
+  static constexpr int32_t ENCODER_RESOLUTION = 8192;
+  static constexpr int32_t CURRENT_RESOLUTION = 16384;
+
  public:
   /**
    * @brief RoboMaster 电机型号。
@@ -81,7 +55,7 @@ class RMMotorAncient : public Motor
     MOTOR_NONE = 0,  ///< 未指定型号，控制帧 ID 为 0 Unspecified, control frame ID is 0
     MOTOR_M2006,     ///< M2006
     MOTOR_M3508,     ///< M3508
-    MOTOR_GM6020,    ///< GM6020
+    MOTOR_GM6020,    ///< 旧版 GM6020，仅支持 0x205..0x208，电压控制帧 0x1FF
   };
 
   /**
@@ -131,15 +105,15 @@ class RMMotorAncient : public Motor
    */
   struct BusState
   {
-    LibXR::CAN* can{};  ///< CAN 对象 CAN object
-    MotorGroupState groups[MOTOR_CTRL_ID_NUMBER]{};  ///< 4 个控制组 4 control groups
-    BusState* next{};  ///< 注册表链表的下一项 Next entry of the registry list
+    LibXR::CAN* can{};            ///< CAN 对象 CAN object
+    MotorGroupState groups[2]{};  ///< 0x200, 0x1FF
+    BusState* next{};             ///< 注册表链表的下一项 Next entry of the registry list
   };
 
   /**
    * @brief 构造 RMMotorAncient，由型号与反馈 ID 确定控制组和槽位，并注册反馈帧接收回调。
-   *        Construct RMMotorAncient, determine the control group and slot from the model and the
-   *        feedback ID, and register the feedback frame receive callback.
+   *        Construct RMMotorAncient, determine the control group and slot from the model
+   * and the feedback ID, and register the feedback frame receive callback.
    *
    * @param can_bus 电机所在的 CAN 总线。
    *                CAN bus the motor is attached to.
@@ -154,70 +128,27 @@ class RMMotorAncient : public Motor
   {
     reverse_flag_ = param_.reverse ? -1.0f : 1.0f;
 
-    switch (param_.model)
+    const bool geared =
+        param_.model == Model::MOTOR_M2006 || param_.model == Model::MOTOR_M3508;
+    if (geared && param_.feedback_id >= 0x201 && param_.feedback_id <= 0x204)
     {
-      case Model::MOTOR_M2006:
-      case Model::MOTOR_M3508:
-        if (param_.feedback_id >= 0x201 && param_.feedback_id <= 0x204)
-        {
-          config_param_.id_control = M3508_M2006_CTRL_ID_BASE;
-          config_param_.id_feedback = param_.feedback_id;
-        }
-        else if (param_.feedback_id >= 0x205 && param_.feedback_id <= 0x208)
-        {
-          config_param_.id_control = M3508_M2006_CTRL_ID_EXTAND;
-          config_param_.id_feedback = param_.feedback_id;
-        }
-        break;
-
-      case Model::MOTOR_GM6020:
-        if (param_.feedback_id >= 0x205 && param_.feedback_id <= 0x208)
-        {
-          config_param_.id_control = GM6020_CTRL_ID_BASE;
-          config_param_.id_feedback = param_.feedback_id;
-        }
-        else if (param_.feedback_id >= 0x209 && param_.feedback_id <= 0x20B)
-        {
-          config_param_.id_control = GM6020_CTRL_ID_EXTAND;
-          config_param_.id_feedback = param_.feedback_id;
-        }
-        break;
-
-      default:
-        config_param_.id_control = 0;
-        config_param_.id_feedback = 0;
-        break;
+      config_param_.id_control = 0x200;
+      index_ = 0;
+      num_ = param_.feedback_id - 0x201;
     }
-
-    uint8_t motor_num = 0;
-    uint8_t motor_index = 0;
-
-    switch (config_param_.id_control)
+    else if ((geared || param_.model == Model::MOTOR_GM6020) &&
+             param_.feedback_id >= 0x205 && param_.feedback_id <= 0x208)
     {
-      case M3508_M2006_CTRL_ID_BASE:
-        motor_index = 0;
-        motor_num = config_param_.id_feedback - M3508_M2006_FB_ID_BASE;
-        break;
-      case M3508_M2006_CTRL_ID_EXTAND:
-        motor_index = 1;
-        motor_num = config_param_.id_feedback - M3508_M2006_FB_ID_EXTAND;
-        break;
-      case GM6020_CTRL_ID_BASE:
-        motor_index = 2;
-        motor_num = config_param_.id_feedback - GM6020_FB_ID_BASE;
-        break;
-      case GM6020_CTRL_ID_EXTAND:
-        motor_index = 3;
-        motor_num = config_param_.id_feedback - GM6020_FB_ID_EXTAND;
-        break;
-      default:
-        motor_index = 0;
-        motor_num = 0;
-        break;
+      // 旧版 GM6020 的电压组与 M3508/M2006 扩展组使用相同的帧 ID 和槽位。
+      config_param_.id_control = 0x1FF;
+      index_ = 1;
+      num_ = param_.feedback_id - 0x205;
     }
-
-    index_ = motor_index;
-    num_ = motor_num;
+    else
+    {
+      return;
+    }
+    config_param_.id_feedback = param_.feedback_id;
     bus_state_ = &GetOrCreateBusState(can_);
 
     {
@@ -247,16 +178,16 @@ class RMMotorAncient : public Motor
   void Enable() override { return; }
 
   /**
-   * @brief 失能电机，下发 0 电流。
-   *        Disable the motor by sending 0 current.
+   * @brief 失能电机，输出归零。
+   *        Disable the motor by sending zero output.
    */
-  void Disable() override { CurrentControl(0.0f); }
+  void Disable() override { SendNormalized(0.0f); }
 
   /**
-   * @brief 松开电机，下发 0 电流。
-   *        Relax the motor by sending 0 current.
+   * @brief 松开电机，输出归零。
+   *        Relax the motor by sending zero output.
    */
-  void Relax() override { CurrentControl(0.0f); }
+  void Relax() override { SendNormalized(0.0f); }
 
   /**
    * @brief 解码最新的反馈帧并更新反馈。
@@ -306,9 +237,9 @@ class RMMotorAncient : public Motor
    *        Send a control command; only `MODE_TORQUE` and `MODE_CURRENT` are handled,
    *        other modes are ignored.
    *
-   * @param cmd 电机控制命令；`MODE_CURRENT` 的归一化电流取自 `cmd.velocity`。
-   *            Motor control command; the normalized current of `MODE_CURRENT` is
-   *            taken from `cmd.velocity`.
+   * @param cmd 保留原接口，`MODE_CURRENT` 从 `cmd.velocity` 取归一化指令。
+   *            两种模式对 GM6020 均只输出电压指令。
+   *            Both modes drive GM6020 by voltage only.
    */
   void Control(const MotorCmd& cmd) override
   {
@@ -318,7 +249,7 @@ class RMMotorAncient : public Motor
         TorqueControl(cmd.torque, cmd.reduction_ratio);
         break;
       case ControlMode::MODE_CURRENT:
-        CurrentControl(cmd.velocity);
+        SendNormalized(cmd.velocity);
         break;
       default:
         break;
@@ -423,21 +354,21 @@ class RMMotorAncient : public Motor
 
     if (param_.reverse)
     {
-      feedback_.position = -static_cast<float>(raw_angle) / MOTOR_ENC_RES *
+      feedback_.position = -static_cast<float>(raw_angle) / ENCODER_RESOLUTION *
                            static_cast<float>(LibXR::TWO_PI);
       feedback_.velocity = static_cast<float>(-raw_velocity);
     }
     else
     {
-      feedback_.position = static_cast<float>(raw_angle) / MOTOR_ENC_RES *
+      feedback_.position = static_cast<float>(raw_angle) / ENCODER_RESOLUTION *
                            static_cast<float>(LibXR::TWO_PI);
       feedback_.velocity = static_cast<float>(raw_velocity);
     }
 
     feedback_.abs_angle = LibXR::CycleValue<float>(feedback_.position);
     feedback_.omega = feedback_.velocity * (static_cast<float>(LibXR::TWO_PI) / 60.0f);
-    feedback_.torque =
-        static_cast<float>(raw_current) * KGetTorque() * GetCurrentMAX() / MOTOR_CUR_RES;
+    feedback_.torque = static_cast<float>(raw_current) * KGetTorque() * GetCurrentMAX() /
+                       CURRENT_RESOLUTION;
     feedback_.temp = static_cast<float>(raw_temp);
     feedback_.state = 1;
   }
@@ -499,8 +430,8 @@ class RMMotorAncient : public Motor
   float GetOmega() const { return feedback_.omega; }
 
   /**
-   * @brief 力矩控制。
-   *        Torque control.
+   * @brief 按力矩指令计算归一化输出，旧版 GM6020 将其用作电压比例。
+   *        Legacy GM6020 uses the normalized torque request as a voltage fraction.
    *
    * @param torque 输出轴目标力矩，单位 N·m。
    *               Target torque at the output shaft in N·m.
@@ -509,31 +440,18 @@ class RMMotorAncient : public Motor
    */
   void TorqueControl(float torque, float reduction_ratio)
   {
-    if (feedback_.temp > 75.0f)
-    {
-      torque = 0.0f;
-      XR_LOG_WARN("motor %u high temperature detected",
-                  static_cast<unsigned>(param_.feedback_id));
-    }
-
-    float output = std::clamp(torque / reduction_ratio / KGetTorque() / GetCurrentMAX(),
-                              -1.0f, 1.0f) *
-                   GetLSB() * reverse_flag_;
-
-    int16_t ctrl_cmd = static_cast<int16_t>(output);
-    PackAndSend(ctrl_cmd);
+    SendNormalized(torque / reduction_ratio / KGetTorque() / GetCurrentMAX());
   }
 
  private:
-  /**
-   * @brief 电流控制。
-   *        Current control.
-   *
-   * @param out 归一化电流，限幅到 [-1.0, 1.0]。
-   *            Normalized current, clamped to [-1.0, 1.0].
-   */
-  void CurrentControl(float out)
+  // GM6020 输出电压，M3508/M2006 输出电流。
+  void SendNormalized(float out)
   {
+    if (bus_state_ == nullptr)
+    {
+      return;
+    }
+
     if (feedback_.temp > 75.0f)
     {
       out = 0.0f;
@@ -541,11 +459,18 @@ class RMMotorAncient : public Motor
                   static_cast<unsigned>(param_.feedback_id));
     }
 
-    out = std::clamp(out, -1.0f, 1.0f);
-    float output = std::clamp(out * GetLSB(), -GetLSB(), GetLSB()) * reverse_flag_;
+    out = std::clamp(out, -1.0f, 1.0f) * reverse_flag_;
+    if (param_.model == Model::MOTOR_GM6020)
+    {
+      // 保留原有的两步取整，使同一归一化输入产生相同的电压指令。
+      constexpr int32_t INPUT_SCALE = 16384;
+      const auto input = static_cast<int32_t>(out * INPUT_SCALE);
+      PackAndSend(static_cast<int16_t>(input * GM6020_VOLTAGE_LIMIT / INPUT_SCALE));
+      return;
+    }
 
-    int16_t ctrl_cmd = static_cast<int16_t>(output);
-    PackAndSend(ctrl_cmd);
+    const float scale = param_.model == Model::MOTOR_M2006 ? 10000.0f : 16384.0f;
+    PackAndSend(static_cast<int16_t>(out * scale));
   }
 
   /**
@@ -582,32 +507,11 @@ class RMMotorAncient : public Motor
     switch (param_.model)
     {
       case Model::MOTOR_M2006:
-        return M2006_MAX_ABS_CUR;
+        return 10.0f;
       case Model::MOTOR_M3508:
-        return M3508_MAX_ABS_CUR;
+        return 20.0f;
       case Model::MOTOR_GM6020:
-        return GM6020_MAX_ABS_CUR;
-      default:
-        return 0.0f;
-    }
-  }
-
-  /**
-   * @brief 获取型号对应的控制量满量程。
-   *        Get the full-scale control value of the model.
-   *
-   * @return 控制量满量程。
-   *         Full-scale control value.
-   */
-  float GetLSB()
-  {
-    switch (param_.model)
-    {
-      case Model::MOTOR_M2006:
-        return M2006_MAX_ABS_LSB;
-      case Model::MOTOR_M3508:
-      case Model::MOTOR_GM6020:
-        return GM6020_MAX_ABS_LSB;
+        return 3.0f;
       default:
         return 0.0f;
     }
