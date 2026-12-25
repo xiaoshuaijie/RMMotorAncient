@@ -1,10 +1,10 @@
-# RMMotor
+# RMMotorAncient
 
 RoboMaster 电机驱动模块（M2006 / M3508 / GM6020）：CAN 收发、反馈解码与 Motor 接口 / RoboMaster motor driver Module (M2006 / M3508 / GM6020) with CAN transfer, feedback decoding and the Motor interface
 
 ## 1. 模块作用 / Purpose
 
-RMMotor 实现 `Motor` 接口，驱动 M2006、M3508 与 GM6020 电机。构造时按型号和 `feedback_id` 确定控制帧 ID 和本电机在控制帧中的槽位，并注册该反馈 ID 的标准帧回调。反馈帧存入 LibXR 的 `LatestSnapshot`，只保留最新一帧。
+RMMotorAncient 实现 `Motor` 接口，驱动 M2006、M3508 与 GM6020 电机。构造时按型号和 `feedback_id` 确定控制帧 ID 和本电机在控制帧中的槽位，并注册该反馈 ID 的标准帧回调。反馈帧存入 LibXR 的 `LatestSnapshot`，只保留最新一帧。
 
 | 型号 | `feedback_id` | 控制帧 ID |
 | --- | --- | --- |
@@ -34,7 +34,7 @@ RMMotor 实现 `Motor` 接口，驱动 M2006、M3508 与 GM6020 电机。构造�
 | `MOTOR_M3508` | 0.0156224 | 20 | 16384 |
 | `MOTOR_GM6020` | 0.741 | 3 | 16384 |
 
-RMMotor implements the `Motor` interface and drives M2006, M3508 and GM6020 motors. At construction it determines the control frame ID and the slot of the motor in the control frame from the model and `feedback_id`, and registers a standard-frame callback for that feedback ID. Feedback frames are stored in LibXR's `LatestSnapshot`, which keeps only the latest frame.
+RMMotorAncient implements the `Motor` interface and drives M2006, M3508 and GM6020 motors. At construction it determines the control frame ID and the slot of the motor in the control frame from the model and `feedback_id`, and registers a standard-frame callback for that feedback ID. Feedback frames are stored in LibXR's `LatestSnapshot`, which keeps only the latest frame.
 
 | Model | `feedback_id` | Control frame ID |
 | --- | --- | --- |
@@ -67,10 +67,10 @@ Model parameters:
 ## 2. 构造接口 / Constructor
 
 ```cpp
-RMMotor(LibXR::CAN& can_bus,
-        const Param& param = {.model = RMMotor::Model::MOTOR_M3508,
-                              .reverse = false,
-                              .feedback_id = 0x201});
+RMMotorAncient(LibXR::CAN& can_bus,
+               const Param& param = {.model = RMMotorAncient::Model::MOTOR_M3508,
+                                     .reverse = false,
+                                     .feedback_id = 0x201});
 ```
 
 依赖：
@@ -79,7 +79,7 @@ RMMotor(LibXR::CAN& can_bus,
 
 配置参数（`Param`）：
 
-- `model`：电机型号，`RMMotor::Model::MOTOR_M2006`、`MOTOR_M3508`、`MOTOR_GM6020` 或 `MOTOR_NONE`，默认 `MOTOR_M3508`。
+- `model`：电机型号，`RMMotorAncient::Model::MOTOR_M2006`、`MOTOR_M3508`、`MOTOR_GM6020` 或 `MOTOR_NONE`，默认 `MOTOR_M3508`。
 - `reverse`：是否反向，默认 `false`。
 - `feedback_id`：电机反馈帧 ID（见第 1 节），默认 `0x201`。
 
@@ -89,7 +89,7 @@ Dependencies:
 
 Configuration parameters (`Param`):
 
-- `model`: motor model, `RMMotor::Model::MOTOR_M2006`, `MOTOR_M3508`, `MOTOR_GM6020` or `MOTOR_NONE`, default `MOTOR_M3508`.
+- `model`: motor model, `RMMotorAncient::Model::MOTOR_M2006`, `MOTOR_M3508`, `MOTOR_GM6020` or `MOTOR_NONE`, default `MOTOR_M3508`.
 - `reverse`: whether to reverse the direction, default `false`.
 - `feedback_id`: motor feedback frame ID (see section 1), default `0x201`.
 
@@ -99,18 +99,18 @@ Configuration parameters (`Param`):
 
 ## 4. 配置示例 / Configuration Example
 
-`xrobot instance add QDU-Robomaster/RMMotor` 写入的实例，`can_bus` 填写为 BSP 中注册的 CAN 名称，`model` 与 `feedback_id` 按电机填写：
+`xrobot instance add xiaoshuaijie/RMMotorAncient` 写入的实例，`can_bus` 填写为 BSP 中注册的 CAN 名称，`model` 与 `feedback_id` 按电机填写：
 
-An instance written by `xrobot instance add QDU-Robomaster/RMMotor`, with `can_bus` set to a CAN name registered by the BSP, and `model` and `feedback_id` set according to the motor:
+An instance written by `xrobot instance add xiaoshuaijie/RMMotorAncient`, with `can_bus` set to a CAN name registered by the BSP, and `model` and `feedback_id` set according to the motor:
 
 ```yaml
 modules:
-  - module: QDU-Robomaster/RMMotor
+  - module: xiaoshuaijie/RMMotorAncient
     id: motor_pit
     args:
       - can_bus: can1
       - param:
-          model: RMMotor::Model::MOTOR_GM6020
+          model: RMMotorAncient::Model::MOTOR_GM6020
           reverse: false
           feedback_id: 0x209
 ```

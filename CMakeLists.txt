@@ -1,17 +1,17 @@
-# CMakeLists.txt for RMMotor
+# CMakeLists.txt for RMMotorAncient
 
 # Add module to include path
 target_include_directories(xr PUBLIC ${CMAKE_CURRENT_LIST_DIR})
 
 # Auto-include source files
-file(GLOB MODULE_RMMOTOR_SRC CONFIGURE_DEPENDS
+file(GLOB MODULE_RMMOTORANCIENT_SRC CONFIGURE_DEPENDS
   "${CMAKE_CURRENT_LIST_DIR}/*.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/*.cxx"
   "${CMAKE_CURRENT_LIST_DIR}/*.cc"
   "${CMAKE_CURRENT_LIST_DIR}/*.c"
 )
 
-target_sources(xr PRIVATE ${MODULE_RMMOTOR_SRC})
+target_sources(xr PRIVATE ${MODULE_RMMOTORANCIENT_SRC})
 
 # INTERFACE deps shell
 get_filename_component(_MODULE_DIRNAME ${CMAKE_CURRENT_LIST_DIR} NAME)

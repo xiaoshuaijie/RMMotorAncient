@@ -69,7 +69,7 @@ depends:
  *          into one 8-byte frame, which is sent once every constructed motor of the
  *          group has written its command in the current round.
  */
-class RMMotor : public Motor
+class RMMotorAncient : public Motor
 {
  public:
   /**
@@ -137,8 +137,8 @@ class RMMotor : public Motor
   };
 
   /**
-   * @brief 构造 RMMotor，由型号与反馈 ID 确定控制组和槽位，并注册反馈帧接收回调。
-   *        Construct RMMotor, determine the control group and slot from the model and the
+   * @brief 构造 RMMotorAncient，由型号与反馈 ID 确定控制组和槽位，并注册反馈帧接收回调。
+   *        Construct RMMotorAncient, determine the control group and slot from the model and the
    *        feedback ID, and register the feedback frame receive callback.
    *
    * @param can_bus 电机所在的 CAN 总线。
@@ -146,9 +146,10 @@ class RMMotor : public Motor
    * @param param 构造参数。
    *              Construction parameters.
    */
-  RMMotor(LibXR::CAN& can_bus, const Param& param = {.model = RMMotor::Model::MOTOR_M3508,
-                                                     .reverse = false,
-                                                     .feedback_id = 0x201})
+  RMMotorAncient(LibXR::CAN& can_bus,
+                 const Param& param = {.model = RMMotorAncient::Model::MOTOR_M3508,
+                                       .reverse = false,
+                                       .feedback_id = 0x201})
       : param_(param), can_(std::addressof(can_bus))
   {
     reverse_flag_ = param_.reverse ? -1.0f : 1.0f;
@@ -231,7 +232,7 @@ class RMMotor : public Motor
     }
 
     auto rx_callback = LibXR::CAN::Callback::Create(
-        [](bool in_isr, RMMotor* self, const LibXR::CAN::ClassicPack& pack)
+        [](bool in_isr, RMMotorAncient* self, const LibXR::CAN::ClassicPack& pack)
         { RxCallback(in_isr, self, pack); }, this);
 
     can_->Register(rx_callback, LibXR::CAN::Type::STANDARD,
@@ -399,7 +400,8 @@ class RMMotor : public Motor
    *          Stores the latest feedback frame, replacing an older frame that has not
    *          been taken.
    */
-  static void RxCallback(bool in_isr, RMMotor* self, const LibXR::CAN::ClassicPack& pack)
+  static void RxCallback(bool in_isr, RMMotorAncient* self,
+                         const LibXR::CAN::ClassicPack& pack)
   {
     UNUSED(in_isr);
     self->feedback_frame_.Store(pack);
