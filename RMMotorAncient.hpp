@@ -2,7 +2,7 @@
 
 // clang-format off
 /* === MODULE MANIFEST V2 ===
-module_description: RoboMaster CAN 电机驱动，支持旧版 GM6020 电压控制（0x1FF，±30000）和 M2006 / M3508 电流控制。 / RoboMaster CAN driver for legacy GM6020 voltage control (0x1FF, ±30000) and M2006 / M3508 current control.
+module_description: RoboMaster CAN 电机驱动，支持旧版 GM6020 电压控制（0x1FF / 0x2FF，±30000）和 M2006 / M3508 电流控制。 / RoboMaster CAN driver for legacy GM6020 voltage control (0x1FF / 0x2FF, ±30000) and M2006 / M3508 current control.
 depends:
 - id: QDU-Robomaster/Motor
   ref: same-or-dev
@@ -55,7 +55,7 @@ class RMMotorAncient : public Motor
     MOTOR_NONE = 0,  ///< 未指定型号，控制帧 ID 为 0 Unspecified, control frame ID is 0
     MOTOR_M2006,     ///< M2006
     MOTOR_M3508,     ///< M3508
-    MOTOR_GM6020,    ///< 旧版 GM6020，仅支持 0x205..0x208，电压控制帧 0x1FF
+    MOTOR_GM6020,    ///< 旧版 GM6020 电压控制 Legacy GM6020 voltage control
   };
 
   /**
@@ -106,7 +106,7 @@ class RMMotorAncient : public Motor
   struct BusState
   {
     LibXR::CAN* can{};            ///< CAN 对象 CAN object
-    MotorGroupState groups[2]{};  ///< 0x200, 0x1FF
+    MotorGroupState groups[3]{};  ///< 0x200, 0x1FF, 0x2FF
     BusState* next{};             ///< 注册表链表的下一项 Next entry of the registry list
   };
 
@@ -143,6 +143,13 @@ class RMMotorAncient : public Motor
       config_param_.id_control = 0x1FF;
       index_ = 1;
       num_ = param_.feedback_id - 0x205;
+    }
+    else if (param_.model == Model::MOTOR_GM6020 && param_.feedback_id >= 0x209 &&
+             param_.feedback_id <= 0x20B)
+    {
+      config_param_.id_control = 0x2FF;
+      index_ = 2;
+      num_ = param_.feedback_id - 0x209;
     }
     else
     {
